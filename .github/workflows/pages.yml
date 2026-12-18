@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.publicacao.outputs.page_url }}
+      url: ${{ steps.publicacao.outputs.page_url || steps.publicacao_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -79,5 +79,15 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/ragnazul-pages
+      # O upload pode acabar antes de o artefato aparecer na API.
+      - name: Aguardar indexacao do artefato
+        run: sleep 10
       - uses: actions/deploy-pages@v5
         id: publicacao
+        continue-on-error: true
+      - name: Aguardar replicacao para nova tentativa
+        if: ${{ !cancelled() && steps.publicacao.outcome == 'failure' }}
+        run: sleep 40
+      - uses: actions/deploy-pages@v5
+        id: publicacao_retry
+        if: ${{ !cancelled() && steps.publicacao.outcome == 'failure' }}
