@@ -1,0 +1,83 @@
+name: Publicar canal RagnaZul
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.repository == 'zulfiya-dev/ragnazul-patches' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.publicacao.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+      - name: Validar e separar os arquivos do canal
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          dest="$RUNNER_TEMP/ragnazul-pages"
+          mkdir -p -- "$dest"
+          cat > "$RUNNER_TEMP/ragnazul-public.pem" <<'EOF'
+          -----BEGIN PUBLIC KEY-----
+          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuO8UHAuMpl+5RvPIO+BE
+          5FmjXA1y1sNjvU8afBY3appUXhhjYdx9clycssps6bsavuHrG9lFfamSkiDXtq5b
+          bHVOppIRJu7JokXes1W3VJSGjt16PUq6nYsDPTx9pH6GRIjeEBdYabdGbV6Nh4pL
+          b31wE2Q4ysN1YW9lsvv9ZpaiiqZ7kT7F18rGWs3DqsTklB31VZx04+9yK1rrf/56
+          wfol9rhkRoExPuh83qo8Ra1/tz8nDQby9ZOytV0CLXRK/CZ2ZMFJsFXHeddz52Jt
+          NHSM1iYi2Zlq/LhZw11qAucZZOM7h9nY4cBi+puqDLjHNWsFnuI4szyJdDLUILlx
+          0QIDAQAB
+          -----END PUBLIC KEY-----
+          EOF
+          tracked_file() {
+            [ -f "$1" ] && [ ! -L "$1" ] || return 1
+            git ls-files --error-unmatch -- "$1" > /dev/null
+          }
+          for f in manifesto.txt historico.txt; do
+            tracked_file "$f"
+            tracked_file "$f.sig"
+            [ "$(wc -c < "$f")" -le 65536 ]
+            [ "$(wc -c < "$f.sig")" -le 4096 ]
+            openssl base64 -d -A -in "$f.sig" -out "$RUNNER_TEMP/ragnazul.sig"
+            openssl dgst -sha256 -verify "$RUNNER_TEMP/ragnazul-public.pem" -signature "$RUNNER_TEMP/ragnazul.sig" "$f"
+          done
+          mapfile -t rows < historico.txt
+          [ "${#rows[@]}" -ge 2 ]
+          [ "${rows[0]}" = RZUP2 ]
+          next=9
+          total=0
+          for row in "${rows[@]:1}"; do
+            [[ "$row" =~ ^([1-9][0-9]{0,8})\|([A-F0-9]{64})\|([1-9][0-9]{0,8})\|(RagnaZul-Patch-[0-9]{3,9}-Nya\.zip)$ ]]
+            ver="${BASH_REMATCH[1]}"
+            hash="${BASH_REMATCH[2]}"
+            size="${BASH_REMATCH[3]}"
+            zip="${BASH_REMATCH[4]}"
+            [ "$ver" -eq "$next" ]
+            [ "$size" -le 67108864 ]
+            [ "$zip" = "$(printf 'RagnaZul-Patch-%03d-Nya.zip' "$ver")" ]
+            tracked_file "$zip"
+            [ "$(wc -c < "$zip")" -eq "$size" ]
+            printf '%s  %s\n' "${hash,,}" "$zip" | sha256sum --check --strict
+            total=$((total + size))
+            [ "$total" -le 950000000 ]
+            cp -- "$zip" "$dest/"
+            next=$((next + 1))
+          done
+          printf 'RZUP1\n%s\n%s\n%s\n%s\n' "$ver" "$hash" "$size" "$zip" | cmp -- - manifesto.txt
+          cp -- manifesto.txt manifesto.txt.sig historico.txt historico.txt.sig "$dest/"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/ragnazul-pages
+      - uses: actions/deploy-pages@v5
+        id: publicacao
